@@ -5,6 +5,8 @@ Writes the final 1024x1024 painterly gouache image (JPEG bytes) to
 /output/entry.png. No network, no randomness: identical output every run.
 """
 import base64
+import os
+import struct
 from pathlib import Path
 
 _IMAGE_B64 = (
@@ -4813,9 +4815,46 @@ _IMAGE_B64 = (
 )
 
 
+def jpeg_size(data: bytes) -> tuple[int, int]:
+    """Parse JPEG SOF0/SOF2 markers for (width, height); raise ValueError if absent."""
+    if len(data) < 4 or data[0:2] != b"\xff\xd8":
+        raise ValueError("not a JPEG (missing SOI)")
+    i = 2
+    while i + 9 < len(data):
+        if data[i] != 0xFF:
+            raise ValueError("corrupt JPEG marker stream")
+        marker = data[i + 1]
+        if marker in (0xC0, 0xC2):
+            height, width = struct.unpack(">HH", data[i + 5:i + 9])
+            return width, height
+        if marker == 0xD9 or marker == 0xDA:
+            break
+        seg_len = struct.unpack(">H", data[i + 2:i + 4])[0]
+        if seg_len < 2:
+            raise ValueError("corrupt JPEG segment length")
+        i += 2 + seg_len
+    raise ValueError("no JPEG SOF marker found")
+
+
+def check_picture(path: str) -> tuple[int, int]:
+    """Validate the sealed-gate picture: whole JPEG, 1024x1024, at most 1 MiB."""
+    data = Path(path).read_bytes()
+    if not data:
+        raise ValueError("empty picture")
+    if len(data) > 1_048_576:
+        raise ValueError(f"picture too large: {len(data)} bytes")
+    if data[-2:] != b"\xff\xd9":
+        raise ValueError("truncated JPEG (missing EOI)")
+    width, height = jpeg_size(data)
+    if (width, height) != (1024, 1024):
+        raise ValueError(f"picture is {width}x{height}, need 1024x1024")
+    return width, height
+
+
 def main() -> None:
     data = base64.b64decode(_IMAGE_B64)
-    out = Path("/output/entry.png")
+    out_dir = Path(os.environ.get("OUTPUT_DIR", "/output"))
+    out = out_dir / "entry.png"
     try:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(data)
@@ -4823,6 +4862,8 @@ def main() -> None:
         fallback = Path("output/entry.png")
         fallback.parent.mkdir(parents=True, exist_ok=True)
         fallback.write_bytes(data)
+        out = fallback
+    check_picture(str(out))
 
 
 if __name__ == "__main__":
